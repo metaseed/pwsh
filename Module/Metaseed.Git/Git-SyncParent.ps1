@@ -61,17 +61,28 @@ function Git-SyncParent {
 
     Write-Step "sync branch with '$parent' - $($merge ? 'merge': 'rebase')"
     if (!$merge) {
+      Write-Execute "git checkout $branch"
       if ($parent -ne 'master') {
         # replay one by one, may resolve conflict several times
         # so merge parent to reduce conflicts.
-        Write-Execute "git merge $parent -s ort -X ours"
+        Write-Execute "git merge $parent -s ort -X ours" -noThrow -noStop
+        if (0 -ne $LASTEXITCODE) {
+          Write-Attention "merge error($LASTEXITCODE) while merging '$parent' into '$branch', please resolve conflict manually.`nyou local changes are stored on stash, you could do 'git stash apply --index' to restore the changes."
+          return
+        }
       }
-      Write-Execute "git checkout $branch"
       if ($parent -eq 'master') {
-        Write-Execute "git rebase $parent -X theirs"
+        # for rebase: -X: conflict resolution strategy, ours: use the target(parent) when conflict found, theirs: use the current branch to be rebased. Note: for merge, ours: use the target(current branch), but theirs: use the branch to be merged.
+        # default strategy or rebase, merge and cherry-pick is ort(Ostensibly Recursive's Twin): when conflict, resolve it manually.
+
+        Write-Execute "git rebase $parent" -noThrow -noStop
       }
       else {
-        Write-Execute "git rebase --onto master $parent -X theirs" #--fork-point"
+        Write-Execute "git rebase --onto master $parent" -noThrow -noStop #--fork-point"
+      }
+      if (0 -ne $LASTEXITCODE) {
+        Write-Attention "rebase error($LASTEXITCODE), please resolve conflict manually.`nonce resolved, run 'git rebase --continue', then 'git push --force-with-lease'.`nyou local changes are stored on stash, you could do 'git stash apply --index' to restore the changes."
+        return
       }
     }
     else {
@@ -115,10 +126,23 @@ function Git-SyncParent {
 
     }
 
-    # strange although we have pulled   at start, if not pull again: Error:
-    #  Updates were rejected because the tip of your current branch is behind
     if ($hasRemote) {
-      Write-Execute 'git pull'
+      if ($merge) {
+        # strange although we have pulled at start, if not pull again: Error:
+        #  Updates were rejected because the tip of your current branch is behind
+        Write-Execute 'git pull'
+      }
+      else {
+        # rebase rewrites commit hashes, so the remote branch (still holding the
+        # pre-rebase commits) is now divergent from our local history. A plain
+        # 'git pull' here would merge the stale remote chain back in, duplicating
+        # every commit. Force-push the rebased history instead.
+        Write-Execute 'git push --force-with-lease' -noThrow -noStop
+        if (0 -ne $LASTEXITCODE) {
+          Write-Attention "push --force-with-lease rejected($LASTEXITCODE) - remote has moved since your last fetch, or the branch isn't tracking a remote yet. Re-check 'git log --oneline origin/$branch..$branch' and 'git fetch' before retrying, to avoid clobbering someone else's push."
+          return
+        }
+      }
     }
 
 
